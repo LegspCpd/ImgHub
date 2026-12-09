@@ -41,21 +41,46 @@ function toStoreValue(value) {
     return String(value);
 }
 
+function looksLikeKV(value) {
+    return !!value
+        && typeof value.get === 'function'
+        && typeof value.put === 'function'
+        && typeof value.delete === 'function'
+        && typeof value.list === 'function';
+}
+
 /**
  * 以项目绑定的 EdgeOne KV 实现的存储，接口与 Cloudflare KV 保持一致
  */
 class BoundKV {
     constructor(env) {
         this.env = env || {};
-        this.bindingName = typeof this.env.KV_BINDING === 'string' && this.env.KV_BINDING.trim()
+        const configuredName = typeof this.env.KV_BINDING === 'string' && this.env.KV_BINDING.trim()
             ? this.env.KV_BINDING.trim()
             : 'img_url';
-        this.kv = this.env[this.bindingName];
+
+        let bindingName = configuredName;
+        let kv = this.env[configuredName];
+
+        // 绑定变量名与约定不一致时，自动在环境里找 KV 绑定
+        if (!looksLikeKV(kv)) {
+            kv = undefined;
+            for (const key of Object.keys(this.env)) {
+                if (looksLikeKV(this.env[key])) {
+                    bindingName = key;
+                    kv = this.env[key];
+                    break;
+                }
+            }
+        }
+
+        this.bindingName = bindingName;
+        this.kv = kv;
     }
 
     binding() {
         if (!this.kv) {
-            throw new Error(`KV binding "${this.bindingName}" is not available. 请在项目「KV 存储」中绑定命名空间并使用该变量名，或用 KV_BINDING 指定变量名。`);
+            throw new Error(`KV binding not found (expected "${this.bindingName}"). 请在项目「KV 存储」中绑定命名空间，变量名称填 img_url；或用 KV_BINDING 指定你绑定时的变量名称。当前环境变量: ${Object.keys(this.env).join(', ')}`);
         }
         return this.kv;
     }
