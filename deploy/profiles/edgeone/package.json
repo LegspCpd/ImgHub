@@ -1,8 +1,0 @@
-{
-  "name": "@cloudflare-imgbed/edgeone",
-  "private": true,
-  "type": "module",
-  "dependencies": {
-    "@edgeone/pages-blob": "0.0.21"
-  }
-}

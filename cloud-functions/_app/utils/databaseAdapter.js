@@ -1,72 +1,58 @@
 /**
  * EdgeOne Pages 数据库适配器
  *
- * EdgeOne Pages Cloud Functions 运行在 Node.js 环境，没有 Cloudflare KV / D1 绑定。
- * 这里用 EdgeOne Makers Blob（@edgeone/pages-blob）实现一套与 Cloudflare KV 语义
- * 兼容的接口，复用原有基于 KV 的全部业务逻辑（文件记录、设置、会话、索引、分块等）。
+ * EdgeOne Makers 的 KV 只能在 Edge Functions 中使用，Cloud Functions（上传、文件代理
+ * 需要 6MB 请求体）无法直接绑定。因此由 edge-functions/kv.js 暴露 POST /kv 代理
+ * KV 操作，这里通过 HTTP 访问同一个 KV 命名空间，复用原有基于 KV 的全部业务逻辑。
  *
- * Blob 没有元数据与过期时间，因此：
- *   - 元数据写入旁路对象 `.meta/<key>`，列表中自动过滤；
- *   - expiration / expirationTtl 记录在旁路对象中，读取时惰性删除。
+ * KV 没有元数据与过期时间，因此：
+ *   - 元数据写入旁路键 "m_" + hex(业务键)，列表中自动过滤；
+ *   - expiration / expirationTtl 记录在旁路键中，读取时惰性删除。
  *
- * Blob 命名空间默认 `imgbed`，可通过环境变量 img_blob 覆盖。
+ * 环境变量：
+ *   KV_BRIDGE_TOKEN  与 Edge Function 一致的访问口令（必须）
+ *   KV_BINDING       KV 命名空间绑定变量名，默认 img_url（仅 Edge Function 使用）
  */
 
-import { getStore } from '@edgeone/pages-blob';
 import { getExpiresAt, buildExpiryMarkerKey } from './fileExpiryHelpers.js';
 
-const META_PREFIX = '.meta/';
+const TOKEN_HEADER = 'x-kv-token';
 
-function resolveStoreName(env) {
-    const name = env && (env.img_blob || env.IMG_BLOB);
-    return typeof name === 'string' && name.trim() ? name.trim() : 'imgbed';
-}
-
-function toStoreValue(value) {
-    if (value === undefined || value === null) return '';
-    return value;
+function resolveBase(env) {
+    const base = env && env.__KV_BASE;
+    return typeof base === 'string' ? base.replace(/\/+$/, '') : '';
 }
 
 /**
- * 以 Blob 实现的 KV 兼容存储
+ * 通过 Edge Function 访问 KV 的客户端，接口与 Cloudflare KV 保持一致
  */
-class BlobKV {
+class RemoteKV {
     constructor(env) {
-        this.store = getStore({ name: resolveStoreName(env), consistency: 'strong' });
+        this.base = resolveBase(env);
+        this.token = (env && env.KV_BRIDGE_TOKEN) || '';
     }
 
-    metaKey(key) {
-        return META_PREFIX + key;
-    }
+    async call(payload) {
+        if (!this.base) throw new Error('KV bridge base is not set');
+        const response = await fetch(this.base + '/kv', {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                [TOKEN_HEADER]: this.token,
+            },
+            body: JSON.stringify(payload),
+        });
 
-    async readMeta(key) {
-        try {
-            const value = await this.store.get(this.metaKey(key), { type: 'json', consistency: 'strong' });
-            return value || null;
-        } catch (err) {
-            return null;
+        if (!response.ok) {
+            const message = await response.text().catch(() => '');
+            throw new Error(`KV bridge ${payload.op} failed: ${response.status} ${message}`);
         }
-    }
 
-    async removeMeta(key) {
-        try {
-            await this.store.delete(this.metaKey(key));
-        } catch (err) {
-            // 旁路对象不存在时忽略
-        }
-    }
-
-    async remove(key) {
-        await Promise.all([
-            this.store.delete(key).catch(() => undefined),
-            this.removeMeta(key),
-        ]);
+        return await response.json();
     }
 
     async put(key, value, options) {
         options = options || {};
-        const metadata = options.metadata === undefined ? null : options.metadata;
-
         let expiresAt = null;
         if (typeof options.expirationTtl === 'number') {
             expiresAt = Date.now() + options.expirationTtl * 1000;
@@ -74,89 +60,53 @@ class BlobKV {
             expiresAt = options.expiration * 1000;
         }
 
-        await this.store.set(key, toStoreValue(value));
+        const payload = { op: 'put', key, value: value === undefined || value === null ? '' : value };
+        if (options.metadata !== undefined) payload.metadata = options.metadata;
+        if (expiresAt !== null) payload.expiresAt = expiresAt;
 
-        if (metadata !== null || expiresAt !== null) {
-            await this.store.setJSON(this.metaKey(key), { metadata, expiresAt });
-        } else {
-            await this.removeMeta(key);
-        }
-    }
-
-    async getMetaAndCheck(key) {
-        const meta = await this.readMeta(key);
-        if (meta && meta.expiresAt && meta.expiresAt <= Date.now()) {
-            await this.remove(key);
-            return null;
-        }
-        return meta;
+        await this.call(payload);
     }
 
     async get(key, options) {
         options = options || {};
-        const meta = await this.getMetaAndCheck(key);
-        const value = await this.store.get(key, {
-            type: options.type || 'text',
-            consistency: 'strong',
-        });
-        if (value === null || value === undefined) return null;
-        return value;
+        const result = await this.call({ op: 'get', key });
+        if (result.value === null || result.value === undefined) return null;
+        if (options.type === 'json') {
+            try {
+                return JSON.parse(result.value);
+            } catch (err) {
+                return null;
+            }
+        }
+        return result.value;
     }
 
     async getWithMetadata(key, options) {
         options = options || {};
-        const meta = await this.getMetaAndCheck(key);
-        const value = await this.store.get(key, {
-            type: options.type || 'text',
-            consistency: 'strong',
-        });
-
-        if (value === null || value === undefined) {
-            await this.removeMeta(key);
+        const result = await this.call({ op: 'get', key });
+        if (result.value === null || result.value === undefined) {
             return { value: null, metadata: null };
         }
-
-        return { value, metadata: meta ? meta.metadata : null };
+        let value = result.value;
+        if (options.type === 'json') {
+            try {
+                value = JSON.parse(result.value);
+            } catch (err) {
+                value = null;
+            }
+        }
+        return { value, metadata: result.metadata === undefined ? null : result.metadata };
     }
 
     async delete(key) {
-        await this.remove(key);
+        await this.call({ op: 'delete', key });
     }
 
     async list(options) {
         options = options || {};
-        const prefix = options.prefix || '';
-
-        // Blob 的 list 在默认模式下会自动聚合全部分页，这里一次性取回该前缀下的所有键。
-        // 返回 list_complete=true 让调用方的 cursor 循环只执行一次。
-        const result = await this.store.list({ prefix, consistency: 'strong' });
-        const blobs = result.blobs || [];
-
-        const names = [];
-        for (const blob of blobs) {
-            if (typeof blob.key !== 'string') continue;
-            if (blob.key.startsWith(META_PREFIX)) continue;
-            names.push(blob.key);
-        }
-
-        const keys = [];
-        const batchSize = 20;
-        for (let i = 0; i < names.length; i += batchSize) {
-            const batch = names.slice(i, i + batchSize);
-            const metas = await Promise.all(batch.map((name) => this.readMeta(name)));
-            for (let j = 0; j < batch.length; j++) {
-                const name = batch[j];
-                const meta = metas[j];
-                if (meta && meta.expiresAt && meta.expiresAt <= Date.now()) {
-                    await this.remove(name);
-                    continue;
-                }
-                keys.push({ name, metadata: meta ? meta.metadata : null });
-            }
-        }
-
+        const result = await this.call({ op: 'list', prefix: options.prefix || '' });
         return {
-            keys,
+            keys: result.keys || [],
             cursor: null,
             list_complete: true,
         };
@@ -285,7 +235,7 @@ class KVAdapter {
  * @returns {Object} 数据库适配器实例
  */
 export function createDatabaseAdapter(env) {
-    return new KVAdapter(new BlobKV(env));
+    return new KVAdapter(new RemoteKV(env));
 }
 
 export function getDatabase(env) {

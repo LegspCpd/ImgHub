@@ -10,18 +10,19 @@
 
 | 配置项 | 值 |
 | --- | --- |
-| 安装命令 | `npm install --workspace=@cloudflare-imgbed/common --workspace=@cloudflare-imgbed/edgeone --no-audit --no-fund && npm install --prefix frontend --no-audit --no-fund` |
+| 安装命令 | `npm install --workspace=@cloudflare-imgbed/common --no-audit --no-fund && npm install --prefix frontend --no-audit --no-fund` |
 | 构建命令 | `node deploy/edgeone/generate.js && npm --prefix frontend run build` |
 | 输出目录 | `./frontend/dist` |
 | Node 版本 | `22.11.0` |
 | 函数目录 | `cloud-functions/`（构建命令自动生成，无需手填） |
+| Edge Function | `edge-functions/kv.js`（KV 访问层，平台按文件名自动注册为 `/kv`） |
 | 函数最长执行时间 | `120` 秒 |
 
 仓库根目录已提交 `edgeone.json`，内容与上表一致，平台读取时无需重复填写：
 
 ```json
 {
-  "installCommand": "npm install --workspace=@cloudflare-imgbed/common --workspace=@cloudflare-imgbed/edgeone --no-audit --no-fund && npm install --prefix frontend --no-audit --no-fund",
+  "installCommand": "npm install --workspace=@cloudflare-imgbed/common --no-audit --no-fund && npm install --prefix frontend --no-audit --no-fund",
   "buildCommand": "node deploy/edgeone/generate.js && npm --prefix frontend run build",
   "outputDirectory": "./frontend/dist",
   "nodeVersion": "22.11.0",
@@ -36,17 +37,27 @@
 
 在 EdgeOne 项目的「环境变量」中配置，构建与运行时都会注入。
 
-### 存储（无需手动创建）
+### KV 存储（必须开通并绑定）
 
-EdgeOne Makers Blob 的命名空间由 SDK 首次调用时**自动创建**，控制台只能只读浏览，不需要也无法手动建库。
+EdgeOne 的 KV 只能在 Edge Functions 中使用，而上传 / 文件代理需要 Cloud Functions 的 6MB 请求体，所以项目的 KV 访问由 `edge-functions/kv.js` 提供，Cloud Functions 通过 `POST /kv` 读写同一个命名空间。
+
+1. 控制台进入「存储 - KV」，申请开通账户
+2. 创建命名空间（账户容量 1GB）
+3. 在项目「KV 存储」中绑定该命名空间，变量名默认用 `img_url`（也可用其他名字，见 `KV_BINDING`）
+4. 在项目环境变量中设置 `KV_BRIDGE_TOKEN`
 
 | 变量 | 说明 |
 | --- | --- |
-| `img_blob` | 可选。Blob 命名空间名；不填时默认 `imgbed`，首次读写时平台自动创建该命名空间 |
+| `KV_BRIDGE_TOKEN` | 必填。≥16 个字符的随机串，Edge Function 与 Cloud Functions 共用，用于鉴权 `/kv` |
+| `KV_BINDING` | 可选。KV 命名空间绑定的变量名，默认 `img_url` |
 
-EdgeOne 没有 Cloudflare KV / D1，项目用 Blob 以 KV 语义存储：业务键原样保存，元数据旁路写入 `.meta/<key>`（含 TTL，读取时惰性删除）。适配器统一使用强一致读取（`consistency: "strong"`），避免写入后短暂读到旧值。图片文件本体不存 Blob，由下面的存储渠道保存。
+`KV_BRIDGE_TOKEN` 未设置或长度不足 16 字符时，`/kv` 会拒绝所有请求，应用将无法读写数据。
 
-参考：https://makers.edgeone.link/document/blob-storage
+存储规则：EdgeOne KV 的 key 只允许字母、数字、下划线，因此业务键统一十六进制编码后写入；元数据旁路键为 `m_` + 编码后的键（含 TTL，读取时惰性删除）。业务键原始长度不超过 250 字节（编码后仍需 ≤512 字节），单值上限 25MB。
+
+一致性：KV 为最终一致，其他边缘节点最长 60 秒才能读到最新写入。参考：https://makers.edgeone.link/document/kv-storage
+
+图片文件本体不存 KV，由下面的存储渠道保存。
 
 ### 建议设置（不设则使用默认值或后台界面里的配置）
 
@@ -77,7 +88,7 @@ EdgeOne 没有 Cloudflare KV / D1，项目用 Blob 以 KV 语义存储：业务�
 
 ### 不需要设置
 
-`img_url`（Cloudflare KV）、`img_d1`（D1）、`img_r2`（R2 绑定）：EdgeOne 上不使用，数据库固定走 Blob。
+`img_blob`（Blob 存储）：本项目不使用 Blob。`img_d1`（D1）、`img_r2`（R2 绑定）：EdgeOne 上不可用。`img_url` 是 KV 命名空间的绑定变量名，需要在项目中绑定命名空间。
 
 ## 三、图片存储渠道
 
@@ -96,16 +107,17 @@ R2、D1 相关能力在 EdgeOne 不可用。
 - Cloud Functions 请求体 / 响应体上限 6MB：前端上传按 4MB 分块（改动仅此一处，界面不变）
 - `/file` 代理超过 6MB 的文件会失败
 - WebDAV 的 `PROPFIND` 等非常规方法依赖平台支持情况
-- Edge Functions 请求体仅 1MB，本项目不使用 Edge Functions
+- Edge Functions 请求体 / 响应体 1MB，仅用于 `/kv` KV 访问层，承载文件记录与设置等小数据；记录数量特别大时列表可能超限
+- KV 为最终一致（其他节点最长 60 秒延迟），账户容量 1GB、单值 25MB
 
 ## 五、适配实现
 
 | 文件 / 目录 | 作用 |
 | --- | --- |
 | `deploy/edgeone/generate.js` | 构建时把 `functions/` 复制为 `cloud-functions/_app/`（重命名导出避免被注册成路由），按前缀生成 `api`、`upload`、`file`、`random`、`dav` 五个网关，并在网关内复刻原 `_middleware.js` 的鉴权、缓存头、CORS、数据库检查链路 |
-| `deploy/edgeone/databaseAdapter.js` | Blob 版数据库适配器，保持原 `KVAdapter` 接口（`put/get/getWithMetadata/delete/list`、settings、index） |
+| `deploy/edgeone/databaseAdapter.js` | KV 版数据库适配器：Cloud Functions 通过 `POST /kv` 读写 KV，保持原 `KVAdapter` 接口（`put/get/getWithMetadata/delete/list`、settings、index） |
+| `edge-functions/kv.js` | KV 访问层：校验 `KV_BRIDGE_TOKEN`，执行 get / put / delete / list，业务键十六进制编码，元数据与 TTL 存 `m_` 旁路键 |
 | `cloud-functions/` | 生成产物，随仓库提交，构建时重新生成 |
-| `deploy/profiles/edgeone/package.json` | 依赖 `@edgeone/pages-blob@0.0.21` |
 | `functions/upload/uploadTools.js` | 取客户端 IP 优先读 `eo-connecting-ip`，回退 `cf-connecting-ip` 等头部 |
 | `frontend/src/components/upload/UploadForm.vue` | 分块阈值统一为 4MB（原 20MB / 9MB / 16MB），其余逻辑与 UI 未改 |
 | `.github/workflows/edgeone-check.yml` | push `master` 或手动触发，只做安装 + 生成 + 构建校验，不部署、不使用 Pages |
@@ -116,7 +128,7 @@ R2、D1 相关能力在 EdgeOne 不可用。
 GitHub Actions 只验证能否构建，不做任何部署：
 
 ```bash
-npm install --workspace=@cloudflare-imgbed/common --workspace=@cloudflare-imgbed/edgeone --no-audit --no-fund
+npm install --workspace=@cloudflare-imgbed/common --no-audit --no-fund
 npm install --prefix frontend --no-audit --no-fund
 node deploy/edgeone/generate.js
 npm --prefix frontend run build
@@ -140,10 +152,12 @@ node deploy/edgeone/generate.js
 │  ├─ file/[[default]].js
 │  ├─ random/index.js
 │  └─ dav/[[default]].js
+├─ edge-functions/
+│  └─ kv.js             KV 访问层（Edge Function，唯一使用 KV 绑定的地方）
 ├─ frontend/              前端源码（Sanyue-ImgHub）
 │  └─ dist/               前端构建产物（输出目录）
-├─ deploy/edgeone/        EdgeOne 生成器与 Blob 适配器
-├─ deploy/profiles/       构建依赖（common、edgeone）
+├─ deploy/edgeone/        EdgeOne 生成器与 KV 适配器
+├─ deploy/profiles/       构建依赖（common）
 ├─ edgeone.json           平台构建配置
 └─ .github/workflows/     构建校验（不部署）
 ```

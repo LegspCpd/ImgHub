@@ -22,7 +22,7 @@ jobs:
           node-version: '22'
 
       - name: Install backend dependencies
-        run: npm install --workspace=@cloudflare-imgbed/common --workspace=@cloudflare-imgbed/edgeone --no-audit --no-fund
+        run: npm install --workspace=@cloudflare-imgbed/common --no-audit --no-fund
 
       - name: Install frontend dependencies
         run: npm install --prefix frontend --no-audit --no-fund
