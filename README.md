@@ -36,13 +36,17 @@
 
 在 EdgeOne 项目的「环境变量」中配置，构建与运行时都会注入。
 
-### 必填
+### 存储（无需手动创建）
+
+EdgeOne Makers Blob 的命名空间由 SDK 首次调用时**自动创建**，控制台只能只读浏览，不需要也无法手动建库。
 
 | 变量 | 说明 |
 | --- | --- |
-| `img_blob` | Blob 存储命名空间名。先创建 / 启用 Blob 存储，再填这里；不填时默认 `imgbed` |
+| `img_blob` | 可选。Blob 命名空间名；不填时默认 `imgbed`，首次读写时平台自动创建该命名空间 |
 
-EdgeOne 没有 Cloudflare KV / D1，项目用 Blob 以 KV 语义存储：业务键原样保存，元数据旁路写入 `.meta/<key>`（含 TTL，读取时惰性删除）。图片文件本体不存 Blob，由下面的存储渠道保存。
+EdgeOne 没有 Cloudflare KV / D1，项目用 Blob 以 KV 语义存储：业务键原样保存，元数据旁路写入 `.meta/<key>`（含 TTL，读取时惰性删除）。适配器统一使用强一致读取（`consistency: "strong"`），避免写入后短暂读到旧值。图片文件本体不存 Blob，由下面的存储渠道保存。
+
+参考：https://makers.edgeone.link/document/blob-storage
 
 ### 建议设置（不设则使用默认值或后台界面里的配置）
 
