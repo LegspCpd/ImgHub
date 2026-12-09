@@ -100,16 +100,25 @@ async function readMeta(kv, key) {
     }
 }
 
+// EdgeOne KV 删除不存在的 key 会抛 system_error_111，这里统一忽略
+async function safeDelete(kv, key) {
+    try {
+        await kv.delete(key);
+    } catch (err) {
+        // key 不存在时忽略
+    }
+}
+
 async function removeKey(kv, key) {
-    await kv.delete(hexEncode(key));
-    await kv.delete(metaKey(key));
+    await safeDelete(kv, hexEncode(key));
+    await safeDelete(kv, metaKey(key));
 }
 
 async function handleGet(kv, body) {
     const key = body.key;
     const value = await kv.get(hexEncode(key));
     if (value === null || value === undefined) {
-        await kv.delete(metaKey(key));
+        await safeDelete(kv, metaKey(key));
         return json({ value: null, metadata: null });
     }
 
@@ -134,7 +143,7 @@ async function handlePut(kv, body) {
         };
         await kv.put(metaKey(key), JSON.stringify(meta));
     } else {
-        await kv.delete(metaKey(key));
+        await safeDelete(kv, metaKey(key));
     }
 
     return json({ ok: true });
