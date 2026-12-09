@@ -245,7 +245,7 @@ export async function onRequest(context) {
     const host = forwardedHost || request.headers.get('host') || url.host;
     const proto = request.headers.get('x-forwarded-proto') || (url.protocol ? url.protocol.replace(':', '') : 'https');
     env.__KV_BASE = typeof env.SITE_ORIGIN === 'string' && env.SITE_ORIGIN.trim()
-        ? env.SITE_ORIGIN.trim().replace(//+$/, '')
+        ? env.SITE_ORIGIN.trim().replace(/\/+$/, '')
         : proto + '://' + host;
     const matched = matchRoute(url.pathname);
     if (!matched) {
