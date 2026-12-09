@@ -32,16 +32,48 @@
 
 构建过程：安装依赖 → `deploy/edgeone/generate.js` 扫描 `functions/` 生成 `cloud-functions/` 网关 → 前端 `vue-cli-service build` 产出 `frontend/dist` → 平台将静态产物与 `cloud-functions/` 一起发布。
 
-## 二、必须配置的运行时变量
+## 二、环境变量与存储
 
-| 变量 / 资源 | 说明 |
+在 EdgeOne 项目的「环境变量」中配置，构建与运行时都会注入。
+
+### 必填
+
+| 变量 | 说明 |
 | --- | --- |
-| Blob 存储 | 在 EdgeOne 项目中创建 / 启用 Blob 存储，用于保存文件记录、系统设置、鉴权等数据 |
-| `img_blob` | Blob 存储命名空间名，不填时默认 `imgbed` |
+| `img_blob` | Blob 存储命名空间名。先创建 / 启用 Blob 存储，再填这里；不填时默认 `imgbed` |
 
-EdgeOne 没有 Cloudflare KV / D1，项目用 Blob 以 KV 语义存储：业务键原样保存，元数据旁路写入 `.meta/<key>`（含 TTL，读取时惰性删除）。图片文件本体不存 Blob，仍由下面任一存储渠道保存。
+EdgeOne 没有 Cloudflare KV / D1，项目用 Blob 以 KV 语义存储：业务键原样保存，元数据旁路写入 `.meta/<key>`（含 TTL，读取时惰性删除）。图片文件本体不存 Blob，由下面的存储渠道保存。
 
-不需要配置 `img_url`：数据库检查已固定为 Blob 模式，KV 绑定不会被读取。
+### 建议设置（不设则使用默认值或后台界面里的配置）
+
+| 变量 | 说明 |
+| --- | --- |
+| `BASIC_USER` | 管理员用户名，首次初始化使用，也可在后台修改 |
+| `BASIC_PASS` | 管理员密码 |
+| `AUTH_CODE` | 管理面板的鉴权码 |
+| `RESET_KEY` | 重置鉴权参数时的校验密钥 |
+| `AI_CONFIG_SECRET` | 至少 32 个字符，用于加密保存 AI 相关凭据；不设置则无法在后台保存 AI 凭据 |
+| `USER_CONFIG` | JSON 字符串，用于预置前端页面配置项（后台也可改） |
+
+### 存储渠道（可选，后台「存储设置」也能配）
+
+不配置环境变量时，直接在后台填写同样生效。
+
+| 渠道 | 变量 |
+| --- | --- |
+| Telegram | `TG_BOT_TOKEN`、`TG_CHAT_ID`、`TG_PROXY_URL` |
+| Discord | `DISCORD_BOT_TOKEN`、`DISCORD_CHANNEL_ID`、`DISCORD_PROXY_URL`、`DISCORD_IS_NITRO` |
+| HuggingFace | `HF_TOKEN`、`HF_REPO`、`HF_PRIVATE` |
+| S3 兼容 | `S3_ACCESS_KEY_ID`、`S3_SECRET_ACCESS_KEY`、`S3_REGION`、`S3_BUCKET_NAME`、`S3_ENDPOINT`、`S3_PATH_STYLE`、`S3_CDN_DOMAIN`、`S3_USER_AGENT` |
+| WebDAV | `WEBDAV_BASE_URL`、`WEBDAV_USERNAME`、`WEBDAV_PASSWORD`、`WEBDAV_PUBLIC_URL`、`WEBDAV_HEADERS`、`WEBDAV_CREATE_DIRECTORY` |
+
+### 其他可选
+
+`EXPIRY_CLEANUP_SUBREQUESTS`（过期清理并发数）、`disable_telemetry`、`AllowRandom`（随机图 API，也可在后台开关）、`sampleRate`（日志采样率）、`dev_mode`、`ALLOWED_DOMAINS` / `WhiteList_Mode`（域名白名单）、`ModerateContentApiKey`（内容审核）、`CF_ZONE_ID` / `CF_EMAIL` / `CF_API_KEY`（Cloudflare 缓存清理，可选）、`R2PublicUrl`（仅 R2 渠道，EdgeOne 不可用）、`AI_ALLOW_PRIVATE_ENDPOINTS`。
+
+### 不需要设置
+
+`img_url`（Cloudflare KV）、`img_d1`（D1）、`img_r2`（R2 绑定）：EdgeOne 上不使用，数据库固定走 Blob。
 
 ## 三、图片存储渠道
 
@@ -53,7 +85,7 @@ EdgeOne 没有 Cloudflare KV / D1，项目用 Blob 以 KV 语义存储：业务�
 - S3 兼容存储（Endpoint / Bucket / AK / SK）
 - WebDAV（地址 / 用户名 / 密码）
 
-R2、D1 相关能力在 EdgeOne 不可用；Cloudflare KV 绑定名 `img_url` 无需配置。
+R2、D1 相关能力在 EdgeOne 不可用。
 
 ## 四、平台限制
 
