@@ -55,7 +55,7 @@ async function checkDb(context) {
             JSON.stringify({
                 success: false,
                 error: '数据库未配置 / Database not configured',
-                message: '请先绑定 EdgeOne KV 命名空间并设置环境变量 KV_BRIDGE_TOKEN（绑定变量名默认 img_url，可用 KV_BINDING 修改）。',
+                message: '请先在项目「KV 存储」中绑定命名空间（变量名默认 img_url，可用 KV_BINDING 修改）。',
             }),
             { status: 500, headers: { 'Content-Type': 'application/json' } }
         );
@@ -151,13 +151,6 @@ export async function onRequest(context) {
     const request = context.request;
     const env = context.env || {};
     env.SERVER_RUNTIME = 'pages';
-    if (!env.__KV_BASE) {
-        try {
-            env.__KV_BASE = new URL(request.url).origin;
-        } catch (err) {
-            env.__KV_BASE = '';
-        }
-    }
 
     const url = new URL(request.url);
     const matched = matchRoute(url.pathname);

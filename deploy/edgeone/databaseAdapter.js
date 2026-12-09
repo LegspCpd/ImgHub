@@ -1,58 +1,94 @@
 /**
  * EdgeOne Pages 数据库适配器
  *
- * EdgeOne Makers 的 KV 只能在 Edge Functions 中使用，Cloud Functions（上传、文件代理
- * 需要 6MB 请求体）无法直接绑定。因此由 edge-functions/kv.js 暴露 POST /kv 代理
- * KV 操作，这里通过 HTTP 访问同一个 KV 命名空间，复用原有基于 KV 的全部业务逻辑。
+ * 直接使用项目「KV 存储」中绑定的命名空间（变量名默认 img_url，可用 KV_BINDING 修改），
+ * 复用原有基于 KV 的全部业务逻辑（文件记录、设置、会话、索引、分块等）。
  *
- * KV 没有元数据与过期时间，因此：
- *   - 元数据写入旁路键 "m_" + hex(业务键)，列表中自动过滤；
+ * EdgeOne KV 没有元数据与过期时间，且 key 仅允许字母、数字、下划线，因此：
+ *   - 业务键统一十六进制编码后写入；
+ *   - 元数据写入旁路键 "m_" + hex(业务键)；
  *   - expiration / expirationTtl 记录在旁路键中，读取时惰性删除。
- *
- * 环境变量：
- *   KV_BRIDGE_TOKEN  与 Edge Function 一致的访问口令（必须）
- *   KV_BINDING       KV 命名空间绑定变量名，默认 img_url（仅 Edge Function 使用）
  */
 
 import { getExpiresAt, buildExpiryMarkerKey } from './fileExpiryHelpers.js';
 
-const TOKEN_HEADER = 'x-kv-token';
+const META_PREFIX = 'm_';
+const MAX_PHYSICAL_KEY_BYTES = 512;
 
-function resolveBase(env) {
-    const base = env && env.__KV_BASE;
-    return typeof base === 'string' ? base.replace(/\/+$/, '') : '';
+function hexEncode(text) {
+    const bytes = new TextEncoder().encode(String(text));
+    let out = '';
+    for (let i = 0; i < bytes.length; i++) {
+        out += bytes[i].toString(16).padStart(2, '0');
+    }
+    return out;
+}
+
+function hexDecode(hex) {
+    const bytes = new Uint8Array(hex.length / 2);
+    for (let i = 0; i < bytes.length; i++) {
+        bytes[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+    }
+    return new TextDecoder().decode(bytes);
+}
+
+function metaKey(key) {
+    return META_PREFIX + hexEncode(key);
+}
+
+function toStoreValue(value) {
+    if (value === undefined || value === null) return '';
+    return String(value);
 }
 
 /**
- * 通过 Edge Function 访问 KV 的客户端，接口与 Cloudflare KV 保持一致
+ * 以项目绑定的 EdgeOne KV 实现的存储，接口与 Cloudflare KV 保持一致
  */
-class RemoteKV {
+class BoundKV {
     constructor(env) {
-        this.base = resolveBase(env);
-        this.token = (env && env.KV_BRIDGE_TOKEN) || '';
+        this.env = env || {};
+        this.bindingName = typeof this.env.KV_BINDING === 'string' && this.env.KV_BINDING.trim()
+            ? this.env.KV_BINDING.trim()
+            : 'img_url';
+        this.kv = this.env[this.bindingName];
     }
 
-    async call(payload) {
-        if (!this.base) throw new Error('KV bridge base is not set');
-        const response = await fetch(this.base + '/kv', {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                [TOKEN_HEADER]: this.token,
-            },
-            body: JSON.stringify(payload),
-        });
-
-        if (!response.ok) {
-            const message = await response.text().catch(() => '');
-            throw new Error(`KV bridge ${payload.op} failed: ${response.status} ${message}`);
+    binding() {
+        if (!this.kv) {
+            throw new Error(`KV binding "${this.bindingName}" is not available. 请在项目「KV 存储」中绑定命名空间并使用该变量名，或用 KV_BINDING 指定变量名。`);
         }
+        return this.kv;
+    }
 
-        return await response.json();
+    physicalKey(key) {
+        const physical = hexEncode(key);
+        if (physical.length > MAX_PHYSICAL_KEY_BYTES) {
+            throw new Error(`KV key too long: ${physical.length} bytes (limit ${MAX_PHYSICAL_KEY_BYTES})`);
+        }
+        return physical;
+    }
+
+    async readMeta(key) {
+        const raw = await this.binding().get(metaKey(key));
+        if (!raw) return null;
+        try {
+            return JSON.parse(raw);
+        } catch (err) {
+            return null;
+        }
+    }
+
+    async remove(key) {
+        await Promise.all([
+            this.binding().delete(this.physicalKey(key)).catch(() => undefined),
+            this.binding().delete(metaKey(key)).catch(() => undefined),
+        ]);
     }
 
     async put(key, value, options) {
         options = options || {};
+        const metadata = options.metadata === undefined ? null : options.metadata;
+
         let expiresAt = null;
         if (typeof options.expirationTtl === 'number') {
             expiresAt = Date.now() + options.expirationTtl * 1000;
@@ -60,53 +96,107 @@ class RemoteKV {
             expiresAt = options.expiration * 1000;
         }
 
-        const payload = { op: 'put', key, value: value === undefined || value === null ? '' : value };
-        if (options.metadata !== undefined) payload.metadata = options.metadata;
-        if (expiresAt !== null) payload.expiresAt = expiresAt;
+        await this.binding().put(this.physicalKey(key), toStoreValue(value));
 
-        await this.call(payload);
+        if (metadata !== null || expiresAt !== null) {
+            await this.binding().put(metaKey(key), JSON.stringify({ metadata, expiresAt }));
+        } else {
+            await this.binding().delete(metaKey(key));
+        }
+    }
+
+    async getMetaAndCheck(key) {
+        const meta = await this.readMeta(key);
+        if (meta && meta.expiresAt && meta.expiresAt <= Date.now()) {
+            await this.remove(key);
+            return null;
+        }
+        return meta;
     }
 
     async get(key, options) {
         options = options || {};
-        const result = await this.call({ op: 'get', key });
-        if (result.value === null || result.value === undefined) return null;
+        const meta = await this.getMetaAndCheck(key);
+        let value = await this.binding().get(this.physicalKey(key));
+        if (value === null || value === undefined) return null;
         if (options.type === 'json') {
             try {
-                return JSON.parse(result.value);
+                value = JSON.parse(value);
             } catch (err) {
                 return null;
             }
         }
-        return result.value;
+        if (options.type === 'arrayBuffer') {
+            return new TextEncoder().encode(String(value)).buffer;
+        }
+        return value;
     }
 
     async getWithMetadata(key, options) {
         options = options || {};
-        const result = await this.call({ op: 'get', key });
-        if (result.value === null || result.value === undefined) {
+        const meta = await this.getMetaAndCheck(key);
+        let value = await this.binding().get(this.physicalKey(key));
+
+        if (value === null || value === undefined) {
+            await this.binding().delete(metaKey(key)).catch(() => undefined);
             return { value: null, metadata: null };
         }
-        let value = result.value;
+
         if (options.type === 'json') {
             try {
-                value = JSON.parse(result.value);
+                value = JSON.parse(value);
             } catch (err) {
                 value = null;
             }
         }
-        return { value, metadata: result.metadata === undefined ? null : result.metadata };
+
+        return { value, metadata: meta ? meta.metadata : null };
     }
 
     async delete(key) {
-        await this.call({ op: 'delete', key });
+        await this.remove(key);
     }
 
     async list(options) {
         options = options || {};
-        const result = await this.call({ op: 'list', prefix: options.prefix || '' });
+        const prefix = options.prefix || '';
+        const physicalPrefix = hexEncode(prefix);
+
+        const names = [];
+        let cursor;
+        for (;;) {
+            const listOptions = { prefix: physicalPrefix, limit: 256 };
+            if (cursor) listOptions.cursor = cursor;
+            const page = await this.binding().list(listOptions);
+            const pageKeys = (page && page.keys) || [];
+            for (const item of pageKeys) {
+                const key = item && item.key;
+                if (typeof key !== 'string') continue;
+                if (key.startsWith(META_PREFIX)) continue;
+                names.push(hexDecode(key));
+            }
+            if (!page || page.complete || !page.cursor) break;
+            cursor = page.cursor;
+        }
+
+        const keys = [];
+        const batchSize = 25;
+        for (let i = 0; i < names.length; i += batchSize) {
+            const batch = names.slice(i, i + batchSize);
+            const metas = await Promise.all(batch.map((name) => this.readMeta(name)));
+            for (let j = 0; j < batch.length; j++) {
+                const name = batch[j];
+                const meta = metas[j];
+                if (meta && meta.expiresAt && meta.expiresAt <= Date.now()) {
+                    await this.remove(name);
+                    continue;
+                }
+                keys.push({ name, metadata: meta ? meta.metadata : null });
+            }
+        }
+
         return {
-            keys: result.keys || [],
+            keys,
             cursor: null,
             list_complete: true,
         };
@@ -235,7 +325,7 @@ class KVAdapter {
  * @returns {Object} 数据库适配器实例
  */
 export function createDatabaseAdapter(env) {
-    return new KVAdapter(new RemoteKV(env));
+    return new KVAdapter(new BoundKV(env));
 }
 
 export function getDatabase(env) {

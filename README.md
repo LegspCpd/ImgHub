@@ -15,7 +15,6 @@
 | 输出目录 | `./frontend/dist` |
 | Node 版本 | `22.11.0` |
 | 函数目录 | `cloud-functions/`（构建命令自动生成，无需手填） |
-| Edge Function | `edge-functions/kv.js`（KV 访问层，平台按文件名自动注册为 `/kv`） |
 | 函数最长执行时间 | `120` 秒 |
 
 仓库根目录已提交 `edgeone.json`，内容与上表一致，平台读取时无需重复填写：
@@ -39,19 +38,18 @@
 
 ### KV 存储（必须开通并绑定）
 
-EdgeOne 的 KV 只能在 Edge Functions 中使用，而上传 / 文件代理需要 Cloud Functions 的 6MB 请求体，所以项目的 KV 访问由 `edge-functions/kv.js` 提供，Cloud Functions 通过 `POST /kv` 读写同一个命名空间。
+业务数据（文件记录、设置、会话、索引、分块）全部存放在 EdgeOne KV。
 
 1. 控制台进入「存储 - KV」，申请开通账户
 2. 创建命名空间（账户容量 1GB）
-3. 在项目「KV 存储」中绑定该命名空间，变量名默认用 `img_url`（也可用其他名字，见 `KV_BINDING`）
-4. 在项目环境变量中设置 `KV_BRIDGE_TOKEN`
+3. 项目「KV 存储」中绑定该命名空间，变量名填 `img_url`
+4. 绑定时用了其他变量名，则设置环境变量 `KV_BINDING=你的变量名`
 
 | 变量 | 说明 |
 | --- | --- |
-| `KV_BRIDGE_TOKEN` | 必填。≥16 个字符的随机串，Edge Function 与 Cloud Functions 共用，用于鉴权 `/kv` |
-| `KV_BINDING` | 可选。KV 命名空间绑定的变量名，默认 `img_url` |
+| `KV_BINDING` | 可选。绑定命名空间时使用的变量名，默认 `img_url` |
 
-`KV_BRIDGE_TOKEN` 未设置或长度不足 16 字符时，`/kv` 会拒绝所有请求，应用将无法读写数据。
+代码在 Cloud Functions 中直接读取该绑定（`env.img_url`），不经过任何中转服务。
 
 存储规则：EdgeOne KV 的 key 只允许字母、数字、下划线，因此业务键统一十六进制编码后写入；元数据旁路键为 `m_` + 编码后的键（含 TTL，读取时惰性删除）。业务键原始长度不超过 250 字节（编码后仍需 ≤512 字节），单值上限 25MB。
 
@@ -88,7 +86,7 @@ EdgeOne 的 KV 只能在 Edge Functions 中使用，而上传 / 文件代理需�
 
 ### 不需要设置
 
-`img_blob`（Blob 存储）：本项目不使用 Blob。`img_d1`（D1）、`img_r2`（R2 绑定）：EdgeOne 上不可用。`img_url` 是 KV 命名空间的绑定变量名，需要在项目中绑定命名空间。
+`img_blob`（Blob 存储）：本项目不使用 Blob。`img_d1`（D1）、`img_r2`（R2 绑定）：EdgeOne 上不可用。`img_url` 是 KV 绑定变量名，必须先在项目「KV 存储」中绑定命名空间。
 
 ## 三、图片存储渠道
 
@@ -107,7 +105,6 @@ R2、D1 相关能力在 EdgeOne 不可用。
 - Cloud Functions 请求体 / 响应体上限 6MB：前端上传按 4MB 分块（改动仅此一处，界面不变）
 - `/file` 代理超过 6MB 的文件会失败
 - WebDAV 的 `PROPFIND` 等非常规方法依赖平台支持情况
-- Edge Functions 请求体 / 响应体 1MB，仅用于 `/kv` KV 访问层，承载文件记录与设置等小数据；记录数量特别大时列表可能超限
 - KV 为最终一致（其他节点最长 60 秒延迟），账户容量 1GB、单值 25MB
 
 ## 五、适配实现
@@ -115,8 +112,7 @@ R2、D1 相关能力在 EdgeOne 不可用。
 | 文件 / 目录 | 作用 |
 | --- | --- |
 | `deploy/edgeone/generate.js` | 构建时把 `functions/` 复制为 `cloud-functions/_app/`（重命名导出避免被注册成路由），按前缀生成 `api`、`upload`、`file`、`random`、`dav` 五个网关，并在网关内复刻原 `_middleware.js` 的鉴权、缓存头、CORS、数据库检查链路 |
-| `deploy/edgeone/databaseAdapter.js` | KV 版数据库适配器：Cloud Functions 通过 `POST /kv` 读写 KV，保持原 `KVAdapter` 接口（`put/get/getWithMetadata/delete/list`、settings、index） |
-| `edge-functions/kv.js` | KV 访问层：校验 `KV_BRIDGE_TOKEN`，执行 get / put / delete / list，业务键十六进制编码，元数据与 TTL 存 `m_` 旁路键 |
+| `deploy/edgeone/databaseAdapter.js` | KV 版数据库适配器：直接使用项目绑定的 KV 命名空间（`env.img_url`），保持原 `KVAdapter` 接口（`put/get/getWithMetadata/delete/list`、settings、index）；业务键十六进制编码，元数据与 TTL 存 `m_` 旁路键 |
 | `cloud-functions/` | 生成产物，随仓库提交，构建时重新生成 |
 | `functions/upload/uploadTools.js` | 取客户端 IP 优先读 `eo-connecting-ip`，回退 `cf-connecting-ip` 等头部 |
 | `frontend/src/components/upload/UploadForm.vue` | 分块阈值统一为 4MB（原 20MB / 9MB / 16MB），其余逻辑与 UI 未改 |
@@ -152,8 +148,6 @@ node deploy/edgeone/generate.js
 │  ├─ file/[[default]].js
 │  ├─ random/index.js
 │  └─ dav/[[default]].js
-├─ edge-functions/
-│  └─ kv.js             KV 访问层（Edge Function，唯一使用 KV 绑定的地方）
 ├─ frontend/              前端源码（Sanyue-ImgHub）
 │  └─ dist/               前端构建产物（输出目录）
 ├─ deploy/edgeone/        EdgeOne 生成器与 KV 适配器
