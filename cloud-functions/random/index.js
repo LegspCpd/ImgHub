@@ -156,9 +156,28 @@ export async function onRequest(context) {
     const forwardedHost = request.headers.get('x-forwarded-host');
     const host = forwardedHost || request.headers.get('host') || url.host;
     const proto = request.headers.get('x-forwarded-proto') || (url.protocol ? url.protocol.replace(':', '') : 'https');
-    env.__KV_BASE = typeof env.SITE_ORIGIN === 'string' && env.SITE_ORIGIN.trim()
-        ? env.SITE_ORIGIN.trim().replace(/\/+$/, '')
-        : proto + '://' + host;
+    let publicBase = '';
+    if (typeof env.SITE_ORIGIN === 'string' && env.SITE_ORIGIN.trim()) {
+        publicBase = env.SITE_ORIGIN.trim().replace(/\/+$/, '');
+    } else {
+        const originHeader = request.headers.get('origin');
+        const referer = request.headers.get('referer');
+        if (originHeader && /^https?:\/\//i.test(originHeader)) {
+            publicBase = originHeader.replace(/\/+$/, '');
+        } else if (referer) {
+            try {
+                publicBase = new URL(referer).origin;
+            } catch (err) {
+                publicBase = '';
+            }
+        }
+    }
+    const debugHeaders = [];
+    request.headers.forEach(function (value, name) {
+        if (/host|forward|origin|referer|domain/i.test(name)) debugHeaders.push(name + '=' + value);
+    });
+    env.__KV_DEBUG = debugHeaders.join('; ');
+    env.__KV_BASE = publicBase || (proto + '://' + host);
     const matched = matchRoute(url.pathname);
     if (!matched) {
         return withProjectHeaders(new Response('Not Found', { status: 404 }));

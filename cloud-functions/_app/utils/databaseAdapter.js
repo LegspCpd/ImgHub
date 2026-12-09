@@ -34,6 +34,7 @@ function resolveBase(env) {
  */
 class RemoteKV {
     constructor(env) {
+        this.env = env || {};
         this.base = resolveBase(env);
         this.token = resolveToken(env);
     }
@@ -53,7 +54,7 @@ class RemoteKV {
 
         if (!response.ok) {
             const message = await response.text().catch(() => '');
-            throw new Error(`KV bridge ${payload.op} failed: ${response.status} ${message} (base=${this.base})`);
+            throw new Error(`KV bridge ${payload.op} failed: ${response.status} ${message} (base=${this.base}; headers=${(this.env && this.env.__KV_DEBUG) || ''})`);
         }
 
         return await response.json();
