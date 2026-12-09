@@ -53,7 +53,7 @@ class RemoteKV {
 
         if (!response.ok) {
             const message = await response.text().catch(() => '');
-            throw new Error(`KV bridge ${payload.op} failed: ${response.status} ${message}`);
+            throw new Error(`KV bridge ${payload.op} failed: ${response.status} ${message} (base=${this.base})`);
         }
 
         return await response.json();
