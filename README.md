@@ -44,9 +44,12 @@
    - 变量名称：填 `img_url`
    - 命名空间：下拉选择刚创建的命名空间
    - 点「确定」
-4. 绑定完成后不需要额外配置；运行时该绑定以 `env.img_url` 注入，Cloud Functions 直接读取使用
 
-变量名称必须和代码约定一致，默认是 `img_url`。如果绑定弹窗里填了别的名字，要么重新绑定成 `img_url`，要么额外加一个环境变量 `KV_BINDING=你填的名字`，代码会按这个名字取绑定。
+官方文档明确 KV「当前仅支持在 Edge Functions 中使用」（https://makers.edgeone.link/document/kv-storage），Cloud Functions 的运行时环境里拿不到这个绑定。因此仓库里有一个 Edge Function `edge-functions/kv.js`，对外提供 `POST /kv`，Cloud Functions 通过它访问同一个 KV 命名空间；代码仍然使用你绑定的那个命名空间，不需要另建存储。
+
+变量名称默认 `img_url`。填了别的名字时，设置环境变量 `KV_BINDING=你填的名字` 即可，Edge Function 会按这个名字找绑定。
+
+访问口令：优先读 `KV_BRIDGE_TOKEN`；没设置时回退 `BASIC_PASS`，再回退 `AUTH_CODE`。两者都没有则 `/kv` 拒绝请求。
 
 存储规则：EdgeOne KV 的 key 只允许字母、数字、下划线，因此业务键统一十六进制编码后写入；元数据旁路键为 `m_` + 编码后的键（含 TTL，读取时惰性删除）。业务键原始长度不超过 250 字节（编码后仍需 ≤512 字节），单值上限 25MB。
 
@@ -62,7 +65,8 @@
 | --- | --- |
 | `BASIC_USER` | 管理员用户名，首次初始化使用，也可在后台修改 |
 | `BASIC_PASS` | 管理员密码 |
-| `AUTH_CODE` | 管理面板的鉴权码 |
+| `AUTH_CODE` | 用户端访问认证码（首页登录框输入的认证码） |
+| `KV_BRIDGE_TOKEN` | 可选，`/kv` 访问口令；不设则回退 `BASIC_PASS`，再回退 `AUTH_CODE` |
 | `RESET_KEY` | 重置鉴权参数时的校验密钥 |
 | `AI_CONFIG_SECRET` | 至少 32 个字符，用于加密保存 AI 相关凭据；不设置则无法在后台保存 AI 凭据 |
 | `USER_CONFIG` | JSON 字符串，用于预置前端页面配置项（后台也可改） |
@@ -85,7 +89,7 @@
 
 ### 不需要设置
 
-`img_blob`（Blob 存储）：本项目不使用 Blob。`img_d1`（D1）、`img_r2`（R2 绑定）：EdgeOne 上不可用。`img_url` 是 KV 绑定变量名，必须先在项目「KV 存储」中绑定命名空间。
+`img_blob`（Blob 存储）：本项目不使用 Blob。`img_d1`（D1）、`img_r2`（R2 绑定）：EdgeOne 上不可用。`img_url` 是 KV 绑定变量名，在项目「KV 存储」中绑定命名空间时填写（Edge Function 使用）。
 
 ## 三、图片存储渠道
 
@@ -111,12 +115,13 @@ R2、D1 相关能力在 EdgeOne 不可用。
 | 文件 / 目录 | 作用 |
 | --- | --- |
 | `deploy/edgeone/generate.js` | 构建时把 `functions/` 复制为 `cloud-functions/_app/`（重命名导出避免被注册成路由），按前缀生成 `api`、`upload`、`file`、`random`、`dav` 五个网关，并在网关内复刻原 `_middleware.js` 的鉴权、缓存头、CORS、数据库检查链路 |
-| `deploy/edgeone/databaseAdapter.js` | KV 版数据库适配器：直接使用项目绑定的 KV 命名空间（`env.img_url`），保持原 `KVAdapter` 接口（`put/get/getWithMetadata/delete/list`、settings、index）；业务键十六进制编码，元数据与 TTL 存 `m_` 旁路键 |
+| `deploy/edgeone/databaseAdapter.js` | KV 数据库适配器：通过 `POST /kv` 访问项目绑定的 KV 命名空间（默认绑定名 `img_url`，可用 `KV_BINDING` 指定），保持原 `KVAdapter` 接口（`put/get/getWithMetadata/delete/list`、settings、index）；业务键十六进制编码，元数据与 TTL 存 `m_` 旁路键 |
+| `edge-functions/kv.js` | Edge Function `POST /kv`：KV 只能在 Edge Functions 使用，这个函数代理 get / put / delete / list，Cloud Functions 通过它读写同一个命名空间；口令优先 `KV_BRIDGE_TOKEN`，回退 `BASIC_PASS` / `AUTH_CODE` |
 | `cloud-functions/` | 生成产物，随仓库提交，构建时重新生成 |
 | `functions/upload/uploadTools.js` | 取客户端 IP 优先读 `eo-connecting-ip`，回退 `cf-connecting-ip` 等头部 |
 | `frontend/src/components/upload/UploadForm.vue` | 分块阈值统一为 4MB（原 20MB / 9MB / 16MB），其余逻辑与 UI 未改 |
 | `.github/workflows/edgeone-check.yml` | push `master` 或手动触发，只做安装 + 生成 + 构建校验，不部署、不使用 Pages |
-| 已删除 | 旧 `frontend-dist/` 预构建产物；`deploy-worker.yml`、`docker-publish.yml`、`publish-package.yml`、`sync-release.yml`、`sync-upstream.yml`、`regression.yml` |
+| 已删除 | 旧 `frontend-dist/` 预构建产物；Docker 部署文件 `Dockerfile`、`docker-compose.yml`、`.dockerignore` 与脚本 `start:docker`、`ci-test:docker`；`deploy-worker.yml`、`docker-publish.yml`、`publish-package.yml`、`sync-release.yml`、`sync-upstream.yml`、`regression.yml` |
 
 ## 六、构建校验
 
@@ -147,6 +152,7 @@ node deploy/edgeone/generate.js
 │  ├─ file/[[default]].js
 │  ├─ random/index.js
 │  └─ dav/[[default]].js
+├─ edge-functions/        Edge Function：/kv 代理绑定的 KV 命名空间
 ├─ frontend/              前端源码（Sanyue-ImgHub）
 │  └─ dist/               前端构建产物（输出目录）
 ├─ deploy/edgeone/        EdgeOne 生成器与 KV 适配器

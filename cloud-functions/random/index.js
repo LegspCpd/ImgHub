@@ -153,6 +153,7 @@ export async function onRequest(context) {
     env.SERVER_RUNTIME = 'pages';
 
     const url = new URL(request.url);
+    env.__KV_BASE = url.origin;
     const matched = matchRoute(url.pathname);
     if (!matched) {
         return withProjectHeaders(new Response('Not Found', { status: 404 }));

@@ -8,7 +8,7 @@ Submit source changes to the repository responsible for the feature:
 
 | Repository | Scope | PR target |
 | --- | --- | --- |
-| [CloudFlare-ImgBed](https://github.com/MarSeventh/CloudFlare-ImgBed) | Backend APIs, uploads, file access, storage channels, authentication, database adapters and Pages/Workers/Docker deployment | `dev` |
+| [CloudFlare-ImgBed](https://github.com/MarSeventh/CloudFlare-ImgBed) | Backend APIs, uploads, file access, storage channels, authentication, database adapters and Pages/Workers deployment | `dev` |
 | [Sanyue-ImgHub](https://github.com/MarSeventh/Sanyue-ImgHub) | Vue UI, interactions, state management, localization, frontend tests and builds | `dev` |
 | [CloudFlare-ImgBed-Docs](https://github.com/MarSeventh/CloudFlare-ImgBed-Docs) | VitePress user documentation, deployment guides, API documentation and FAQs | `main` |
 
@@ -42,7 +42,7 @@ npm ci
 npm start
 ```
 
-`npm start` runs the local Pages development server on port `8080`, with local state under `data/`. To exercise the Node.js server deployment, use `npm run start:docker`; this runs the server directly and does not build a Docker image. See the [deployment configuration guide](https://cfbed.sanyue.de/en/deployment/configuration) for environment and storage settings.
+`npm start` runs the local Pages development server on port `8080`, with local state under `data/`. See the [deployment configuration guide](https://cfbed.sanyue.de/en/deployment/configuration) for environment and storage settings.
 
 Before submitting:
 
@@ -53,7 +53,7 @@ npx --no-install wrangler pages functions build functions --outdir data/ci-pages
 ```
 
 - Automated regressions need no running server or cloud credentials. See [test/README.md](test/README.md) for coverage and limits.
-- Changes to Docker, Worker entry points, database adapters or specific storage channels may require additional build/runtime checks. Describe the environments actually tested in the PR.
+- Changes to Worker entry points, database adapters or specific storage channels may require additional build/runtime checks. Describe the environments actually tested in the PR.
 
 ### Frontend repository
 
