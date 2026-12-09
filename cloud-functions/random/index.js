@@ -171,6 +171,12 @@ export async function onRequest(context) {
                 publicBase = '';
             }
         }
+        if (!publicBase) {
+            const pagesHost = request.headers.get('eo-pages-host');
+            if (pagesHost) {
+                publicBase = 'https://' + String(pagesHost).replace(/\/+$/, '');
+            }
+        }
     }
     const debugHeaders = [];
     request.headers.forEach(function (value, name) {
